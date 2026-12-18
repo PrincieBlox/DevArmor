@@ -1,0 +1,32 @@
+[project]
+name = "devarmor"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "PrincieBlox", email = "emailpriyanshu@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "joblib>=1.6.0",
+    "pandas>=3.1.2",
+    "scikit-learn>=1.10.0",
+    "torch>=2.11,<2.12",
+    "torch-geometric>=2.8.1",
+    "transformers>=5.27.1",
+]
+
+[project.scripts]
+devarmor = "devarmor:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

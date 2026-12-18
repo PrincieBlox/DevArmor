@@ -1,0 +1,9 @@
+{
+  "encoder_name": "microsoft/graphcodebert-base",
+  "in_dim": 768,
+  "hidden_dim": 64,
+  "num_rel": 3,
+  "dropout": 0.4,
+  "max_nodes": 1500,
+  "best_val_auc": 0.5741
+}

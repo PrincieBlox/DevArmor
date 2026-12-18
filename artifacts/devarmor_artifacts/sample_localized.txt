@@ -1,0 +1,14 @@
+CWE: CWE-20 | RGCN Prob: 0.8563 | Flagged lines: [2, 3, 5]
+
+def load_module(name):
+<BUGS>     if os.path.exists(name) and os.path.splitext(name)[1] == '.py': <BUGE>
+<BUGS>         sys.path.insert(0, os.path.dirname(os.path.abspath(name))) <BUGE>
+        try:
+<BUGS>             m = os.path.splitext(os.path.basename(name))[0] <BUGE>
+            module = importlib.import_module(m)
+        finally:
+            sys.path.pop(0)
+
+        return module
+
+    return importlib.import_module('dbusmock.templates.' + name)

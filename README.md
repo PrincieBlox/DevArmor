@@ -1,5 +1,5 @@
 README.md
-# DevArmor (Phase 1 Prototype)
+# DevArmor (Phase 2: Working Prototype)
 
 AST + DFG + GraphCodeBERT vulnerability detection, GNNExplainer line localization, and audit-record CLI for Python functions.
 

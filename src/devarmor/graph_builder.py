@@ -188,3 +188,13 @@ def code_to_graph(code: str, label: int | None = None, max_nodes: int = 1500) ->
     if label is not None:
         data.y = torch.tensor([label], dtype=torch.float32)
     return data
+
+
+class AstToPyGAdapter:
+    """Adapter translating Python source (via CodeGraphBuilder) into a PyG Data graph."""
+
+    def __init__(self, max_nodes: int = 1500) -> None:
+        self.max_nodes = max_nodes
+
+    def adapt(self, code: str, label: int | None = None) -> Data | None:
+        return code_to_graph(code, label=label, max_nodes=self.max_nodes)

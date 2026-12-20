@@ -1,0 +1,57 @@
+name: DevArmor PR Security Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "**.py"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv & Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Get changed Python files
+        id: changed
+        run: |
+          FILES=$(git diff --name-only --diff-filter=ACMR \
+            origin/${{ github.base_ref }}...HEAD -- '*.py' | tr '\n' ' ')
+          echo "files=$FILES" >> "$GITHUB_OUTPUT"
+
+      - name: Run DevArmor scan on changed files
+        if: steps.changed.outputs.files != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # Optional: add GEMINI_API_KEY in repo Settings -> Secrets if using --repair
+          # GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          EXIT_CODE=0
+          for file in ${{ steps.changed.outputs.files }}; do
+            echo "Scanning $file..."
+            uv run devarmor scan "$file" \
+              --detector hybrid \
+              --verifier rescan \
+              --sarif-out artifacts/audit_records/results.sarif \
+              --post-pr \
+              --fail-on-vuln || EXIT_CODE=$?
+          done
+          exit $EXIT_CODE

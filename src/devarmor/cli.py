@@ -1,148 +1,128 @@
 import argparse
-import json
 import sys
 from pathlib import Path
 
-from devarmor.detector import DevArmorDetector, phase1_stub_patch
-from devarmor.graph_builder import code_to_graph
-from devarmor.pipeline import run_pipeline
+from devarmor.ci.github_adapter import GitHubPRAdapter
+from devarmor.factory import create_pipeline
+from devarmor.pipeline.chain import AuditContext
 from devarmor.schemas import SourceArtifact
 
 
-def cmd_info(args: argparse.Namespace) -> int:
-    art_dir = Path(args.artifacts)
-    cfg_path = art_dir / "model_config.json"
-    metrics_path = art_dir / "metrics_summary.csv"
-
-    print("=== DevArmor Phase 1 Artifact Summary ===")
-    if cfg_path.exists():
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        for k, v in cfg.items():
-            print(f"  {k:<15}: {v}")
-    else:
-        print(f"  ERROR: Missing {cfg_path}")
-        return 1
-
-    if metrics_path.exists():
-        print("\n--- Holdout Test Metrics (metrics_summary.csv) ---")
-        print(metrics_path.read_text(encoding="utf-8").strip())
+def _cmd_info(_args: argparse.Namespace) -> int:
+    print("DevArmor Phase 2 Architecture (GoF Modular Pipeline)")
+    print("Detectors : taint, bandit, codebert, rgcn, hybrid")
+    print("Verifiers : none, rescan, docker")
+    print("Prompts   : localized (<BUGS>/<BUGE>), unlocalized")
+    print("Listeners : Console, JSONL, SARIF, Escalation")
     return 0
 
 
-def cmd_scan(args: argparse.Namespace) -> int:
-    target = Path(args.file)
+def _cmd_scan(args: argparse.Namespace) -> int:
+    target = Path(args.target)
     if not target.is_file():
-        print(f"ERROR: File not found: {target}", file=sys.stderr)
+        print(f"Error: file not found: {target}", file=sys.stderr)
         return 1
 
     code = target.read_text(encoding="utf-8")
-    detector = DevArmorDetector(
-        artifacts_dir=args.artifacts,
-        threshold=args.threshold,
-        top_k=args.top_k,
-        explainer_epochs=args.explainer_epochs,
-    )
-    artifact = SourceArtifact(file_path=str(target), code=code, trigger="cli")
+    artifact = SourceArtifact(file_path=str(target), code=code)
 
-    rec = run_pipeline(
-        artifact=artifact,
-        build_graph_fn=lambda src: code_to_graph(src, max_nodes=detector.max_nodes),
-        detect_fn=detector.detect,
-        localize_fn=detector.localize,
-        patch_fn=phase1_stub_patch,
-        out_dir=args.out,
+    pipeline = create_pipeline(
+        detector_name=args.detector,
+        verifier_mode=args.verifier,
+        artifacts_dir=args.artifacts_dir,
+        poc_dir=args.poc_dir,
+        enable_repair=args.repair,
+        prompt_mode=args.prompt_mode,
+        audit_path=args.audit_out,
+        sarif_path=args.sarif_out,
     )
 
-    print("=== DevArmor Phase 1 Scan ===")
-    print(f"Target       : {rec.source_path}")
-    print(f"Schema/Phase : v{rec.schema_version} / {rec.phase}")
-    if rec.graph is not None:
-        g = rec.graph
-        print(
-            f"Graph        : {g.num_nodes} nodes | {g.num_edges} edges "
-            f"(AST={g.ast_edges}, DFG={g.dfg_edges}, CFG={g.cfg_edges})"
-        )
-        trunc_tag = " [TRUNCATED >512]" if detector.last_truncated else " [FULL]"
-        print(f"Tokens       : {detector.last_token_len}{trunc_tag}")
+    ctx = pipeline.handle(AuditContext(artifact=artifact))
 
-    if rec.detection is not None:
-        d = rec.detection
-        verdict = "VULNERABLE" if d.is_vulnerable else "SAFE"
-        print(
-            f"Scores       : p_bert={d.p_bert:.4f} | p_gnn={d.p_gnn:.4f} | "
-            f"p_fused={d.p_fused:.4f} (threshold={d.threshold:.2f}) -> {verdict}"
-        )
+    if args.post_pr:
+        adapter = GitHubPRAdapter()
+        posted = adapter.post_review_comment(ctx.to_record())
+        print(f"[DevArmor] GitHub PR comment posted: {posted}")
 
-    if rec.localization is not None:
-        loc = rec.localization
-        print(f"Localization : {loc.method}")
-        print(f"Flagged lines: {loc.flagged_lines}")
-        print("\n--- Flagged Code Preview ---")
-        for i, line in enumerate(loc.localized_code.splitlines(), start=1):
-            marker = ">>" if i in loc.flagged_lines else "  "
-            print(f"{marker} {i:>3}: {line}")
-
-    if rec.patch is not None:
-        print(f"\nPatch        : {rec.patch.status} ({rec.patch.strategy})")
-    if rec.verification is not None:
-        print(f"Verification : {rec.verification.status} [{rec.verification.verification_mode}]")
-
-    print(f"Final status : {rec.final_status} | Latency: {rec.latency_ms:.1f} ms")
-    audit_path = Path(args.out) / f"{target.stem or 'scan'}_audit.json"
-    print(f"Audit JSON   : {audit_path}")
-    if rec.extra.get("error"):
-        print(f"Error detail : {rec.extra['error']}")
-
-    print(
-        "\nNote: Phase 1 prototype output (crossvul n=134; see `devarmor info` for baseline limits)."
-    )
-    return 1 if rec.final_status == "ERROR" else 0
+    if ctx.final_status.startswith("ESCALATED") or ctx.final_status == "DETECTED_NO_REPAIR":
+        return 2 if args.fail_on_vuln else 0
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="devarmor",
-        description="DevArmor Phase 1 Python vulnerability detection & XAI pipeline CLI.",
+        description="AST-Guided Vulnerability Detection & Automated PR Remediation Engine",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_info = sub.add_parser("info", help="Show model config and holdout test metrics.")
-    p_info.add_argument(
-        "--artifacts",
-        default="artifacts/devarmor_artifacts",
-        help="Path to unpacked Kaggle artifact directory.",
-    )
-    p_info.set_defaults(func=cmd_info)
+    info_p = sub.add_parser("info", help="Show Phase 2 architecture components.")
+    info_p.set_defaults(func=_cmd_info)
 
-    p_scan = sub.add_parser("scan", help="Run the Phase 1 pipeline on a Python file.")
-    p_scan.add_argument("file", help="Path to Python source file to scan.")
-    p_scan.add_argument(
-        "--artifacts",
+    scan_p = sub.add_parser("scan", help="Scan a single Python file.")
+    scan_p.add_argument("target", help="Path to the Python file to scan.")
+    scan_p.add_argument(
+        "--detector",
+        default="hybrid",
+        choices=["taint", "bandit", "codebert", "rgcn", "hybrid"],
+        help="Detector strategy (default: hybrid).",
+    )
+    scan_p.add_argument(
+        "--verifier",
+        default="rescan",
+        choices=["none", "rescan", "docker"],
+        help="Patch verifier strategy (default: rescan).",
+    )
+    scan_p.add_argument(
+        "--artifacts-dir",
         default="artifacts/devarmor_artifacts",
-        help="Path to unpacked Kaggle artifact directory.",
+        help="Directory containing trained model artifacts.",
     )
-    p_scan.add_argument(
-        "--out",
-        default="artifacts/audit_records",
-        help="Output directory for AuditRecord JSON files.",
+    scan_p.add_argument(
+        "--poc-dir",
+        default=None,
+        help="Directory with exploit.py and test_func.py (required for --verifier docker).",
     )
-    p_scan.add_argument("--threshold", type=float, default=0.5, help="Fusion risk threshold.")
-    p_scan.add_argument("--top-k", type=int, default=3, help="Number of lines to flag via XAI.")
-    p_scan.add_argument(
-        "--explainer-epochs",
-        type=int,
-        default=150,
-        help="Optimization steps for GNNExplainer.",
+    scan_p.add_argument(
+        "--repair",
+        action="store_true",
+        help="Enable LLM patch generation.",
     )
-    p_scan.set_defaults(func=cmd_scan)
+    scan_p.add_argument(
+        "--prompt-mode",
+        default="localized",
+        choices=["localized", "unlocalized"],
+        help="Repair prompt strategy (default: localized).",
+    )
+    scan_p.add_argument(
+        "--audit-out",
+        default="artifacts/audit_records/audit.jsonl",
+        help="Path for JSONL audit log.",
+    )
+    scan_p.add_argument(
+        "--sarif-out",
+        default=None,
+        help="Optional path for SARIF 2.1.0 output.",
+    )
+    scan_p.add_argument(
+        "--post-pr",
+        action="store_true",
+        help="Post finding/suggestion as a GitHub PR comment.",
+    )
+    scan_p.add_argument(
+        "--fail-on-vuln",
+        action="store_true",
+        help="Exit with code 2 if a vulnerability is detected/escalated.",
+    )
+    scan_p.set_defaults(func=_cmd_scan)
     return parser
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args()
-    raise SystemExit(args.func(args))
+    args = parser.parse_args(argv)
+    return int(args.func(args))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

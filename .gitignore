@@ -27,3 +27,6 @@ __pycache__/
 artifacts/audit_records/
 artifacts/demo_load_module.py
 *.zip
+
+#Qwen Coder Model Directory
+repair_training/

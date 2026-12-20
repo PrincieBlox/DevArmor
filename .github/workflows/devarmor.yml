@@ -9,10 +9,36 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  actions: read  # needed to query runner status
 
 jobs:
-  scan:
+  check_runner:
     runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.check.outputs.runner }}
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - name: Check if self-hosted GPU runner is online
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ONLINE=$(gh api "repos/${{ github.repository }}/actions/runners" \
+            --jq '[.runners[] | select(.status=="online")] | length' 2>/dev/null || echo 0)
+
+          if [ "$ONLINE" -gt 0 ]; then
+            echo "Self-hosted runner is ONLINE -> using local Ollama."
+            echo "runner=self-hosted" >> "$GITHUB_OUTPUT"
+            echo "mode=local" >> "$GITHUB_OUTPUT"
+          else
+            echo "No self-hosted runner online -> falling back to Gemini API."
+            echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
+            echo "mode=gemini" >> "$GITHUB_OUTPUT"
+          fi
+
+  scan:
+    needs: check_runner
+    runs-on: ${{ needs.check_runner.outputs.runner }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -41,14 +67,26 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Optional: add GEMINI_API_KEY in repo Settings -> Secrets if using --repair
-          # GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODE: ${{ needs.check_runner.outputs.mode }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          if [ "$MODE" = "local" ]; then
+            export DEVARMOR_LLM_PROVIDER=openai
+            export OPENAI_BASE_URL=http://localhost:11434/v1
+            export OPENAI_API_KEY=ollama
+            export DEVARMOR_LLM_MODEL=devarmor-repair
+          else
+            export DEVARMOR_LLM_PROVIDER=gemini
+            export DEVARMOR_LLM_MODEL=gemini-3.5-flash
+          fi
+
           EXIT_CODE=0
           for file in ${{ steps.changed.outputs.files }}; do
-            echo "Scanning $file..."
-            uv run devarmor scan "$file" \
+            echo "Scanning $file (mode=$MODE)..."
+            uv run --no-sync devarmor scan "$file" \
               --detector hybrid \
+              --repair \
+              --prompt-mode localized \
               --verifier rescan \
               --sarif-out artifacts/audit_records/results.sarif \
               --post-pr \
